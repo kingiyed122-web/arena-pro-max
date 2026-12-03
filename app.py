@@ -1,453 +1,479 @@
 
 import os
 import re
-import socket
-import base64
+import time
 import ipaddress
-from urllib.parse import urlsplit
+from urllib.parse import urlparse
 
 import requests
 from flask import Flask, request, jsonify, render_template_string
 
 app = Flask(__name__)
 
-API_KEY = os.environ.get("VT_API_KEY", "").strip()
-VT = "https://www.virustotal.com/api/v3"
-TIMEOUT = 25
+VT_API_KEY = os.getenv("VT_API_KEY", "").strip()
+VT_BASE = "https://www.virustotal.com/api/v3"
+VT_TIMEOUT = 20
 
-PAGE = r"""
+HTML = r"""
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#080b12">
-<title>NEXUS SCAN | Cyber Intelligence</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LINKCHECK — URL Scanner</title>
 <style>
-:root{
- --accent:#00e69a;
- --glow:#00e69a20;
- --bg:#080b12;
- --panel:#101722;
- --panel2:#0c121c;
- --border:#202c3a;
- --text:#edf3ff;
- --muted:#8290a4;
+:root {
+  color-scheme: dark;
+  --bg: #080d0c;
+  --panel: #101917;
+  --panel2: #0c1412;
+  --line: #1d302b;
+  --green: #43f5a1;
+  --muted: #81958d;
+  --text: #e9f5ef;
 }
-*{box-sizing:border-box}
-body{
- margin:0;background:var(--bg);color:var(--text);
- font-family:Inter,Arial,sans-serif;
- transition:background .3s;
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse at 50% -15%, #123b2a 0%, transparent 48%),
+    var(--bg);
+  color: var(--text);
+  font-family: Inter, system-ui, Arial, sans-serif;
 }
-body.warning{--accent:#ffbd45;--glow:#ffbd4520}
-body.danger{--accent:#ff4c65;--glow:#ff4c6520}
-header{
- height:76px;padding:0 6%;display:flex;
- align-items:center;justify-content:space-between;
- border-bottom:1px solid var(--border);
- background:#0b111b;
+.wrap { width: min(920px, 92%); margin: auto; padding: 34px 0 50px; }
+.top {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 65px;
 }
-.brand{font-size:22px;font-weight:900;letter-spacing:2px}
-.brand span{color:var(--accent)}
-.live{font-size:11px;color:var(--muted);letter-spacing:1px}
-.dot{
- display:inline-block;width:7px;height:7px;
- border-radius:50%;background:var(--accent);
- margin-right:8px;box-shadow:0 0 12px var(--accent)
+.brand { display: flex; align-items: center; gap: 11px; font-weight: 800; letter-spacing: 1.5px; }
+.logo {
+  width: 35px; height: 35px; border: 1px solid #287c55;
+  border-radius: 10px; display: grid; place-items: center;
+  color: var(--green); box-shadow: 0 0 20px #27d98020;
 }
-main{max-width:1180px;margin:55px auto;padding:0 20px}
-.hero{text-align:center;margin-bottom:35px}
-.hero h1{font-size:36px;margin:0 0 12px;letter-spacing:-1px}
-.hero p{color:var(--muted);font-size:14px}
-.scanner{
- max-width:850px;margin:auto;padding:22px;
- background:var(--panel);border:1px solid var(--border);
- border-radius:15px;box-shadow:0 20px 70px #0005;
+.status { color: var(--muted); font-size: 12px; }
+.status i {
+  display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--green); margin-right: 7px; box-shadow: 0 0 9px var(--green);
 }
-.inputrow{display:flex;gap:10px}
-input{
- flex:1;min-width:0;padding:17px 18px;
- background:#080e17;border:1px solid #29384a;
- border-radius:9px;color:white;font-size:14px;outline:none;
+.hero { text-align: center; margin-bottom: 30px; }
+.tag {
+  display: inline-block; border: 1px solid #24523e; color: var(--green);
+  background: #10251b; border-radius: 30px; padding: 7px 13px;
+  font-size: 11px; letter-spacing: 1.5px; font-weight: 700;
 }
-input:focus{border-color:var(--accent)}
-button{
- border:0;border-radius:9px;padding:0 27px;
- background:var(--accent);color:#07130e;
- font-size:13px;font-weight:900;cursor:pointer;
- letter-spacing:.5px;
+h1 { font-size: clamp(34px, 7vw, 56px); margin: 17px 0 10px; letter-spacing: -2px; }
+h1 span { color: var(--green); }
+.subtitle { color: var(--muted); font-size: 14px; line-height: 1.7; }
+.scan-box {
+  margin: 30px auto 0; max-width: 760px; padding: 9px;
+  display: flex; gap: 9px; background: #101a17;
+  border: 1px solid #294239; border-radius: 15px;
+  box-shadow: 0 15px 60px #0008, 0 0 35px #31dc8510;
 }
-button:disabled{opacity:.5;cursor:wait}
-#status{
- text-align:center;margin-top:16px;
- color:var(--accent);font-size:11px;letter-spacing:1px;
+.scan-box input {
+  min-width: 0; flex: 1; background: transparent; border: 0; outline: 0;
+  color: white; padding: 14px; font-size: 14px;
 }
-#results{display:none;margin-top:38px}
-.reporthead{
- display:flex;justify-content:space-between;
- align-items:center;gap:12px;flex-wrap:wrap;
- margin-bottom:18px;
+.scan-box input::placeholder { color: #63766e; }
+button {
+  border: 0; border-radius: 10px; padding: 0 23px;
+  background: var(--green); color: #062015; font-weight: 800;
+  cursor: pointer; font-size: 13px; transition: .2s;
 }
-.reporthead h2{font-size:20px;margin:0}
-.verdict{
- padding:9px 15px;border-radius:30px;
- border:1px solid var(--accent);color:var(--accent);
- background:var(--glow);font-size:11px;font-weight:bold;
+button:hover { filter: brightness(1.08); transform: translateY(-1px); }
+button:disabled { opacity: .55; cursor: wait; transform: none; }
+.note { margin-top: 13px; color: #71857c; font-size: 11px; }
+#message { text-align: center; color: var(--muted); margin: 22px 0; font-size: 13px; min-height: 20px; }
+.loader {
+  display: inline-block; width: 13px; height: 13px; border: 2px solid #315444;
+  border-top-color: var(--green); border-radius: 50%;
+  animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 8px;
 }
-.stats{
- display:grid;grid-template-columns:repeat(4,1fr);
- gap:13px;margin-bottom:16px;
+@keyframes spin { to { transform: rotate(360deg); } }
+#results { display: none; margin-top: 28px; }
+.verdict {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 16px; padding: 23px; display: flex;
+  align-items: center; justify-content: space-between; gap: 15px;
+  margin-bottom: 13px;
 }
-.stat{
- background:var(--panel);border:1px solid var(--border);
- border-radius:12px;padding:20px;text-align:center;
+.verdict small, .label { color: var(--muted); font-size: 11px; letter-spacing: 1px; text-transform: uppercase; }
+.verdict h2 { margin: 8px 0 0; font-size: 25px; }
+.pill {
+  padding: 8px 13px; border-radius: 30px; font-size: 11px;
+  font-weight: 800; letter-spacing: .7px; white-space: nowrap;
 }
-.stat strong{font-size:30px;display:block;margin-bottom:8px}
-.stat span{font-size:11px;color:var(--muted)}
-.red{color:#ff4c65}.yellow{color:#ffbd45}
-.green{color:#00e69a}.gray{color:#8290a4}
-.infogrid{
- display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
- gap:14px;
+.safe { color: #43f5a1; background: #123525; border: 1px solid #286344; }
+.suspicious { color: #ffd36a; background: #392d13; border: 1px solid #735b24; }
+.danger { color: #ff7777; background: #3b191b; border: 1px solid #783235; }
+.neutral { color: #b4c3bc; background: #202b27; border: 1px solid #3a4942; }
+.stats {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 13px;
 }
-.card{
- min-width:0;background:var(--panel);
- border:1px solid var(--border);
- border-radius:13px;padding:20px;
+.stat, .info {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: 13px; padding: 17px;
 }
-.card h3{
- font-size:12px;letter-spacing:1px;
- color:var(--accent);margin:0 0 13px;
+.stat strong { display: block; font-size: 27px; margin-bottom: 6px; }
+.stat span { color: var(--muted); font-size: 11px; }
+.stat.red strong { color: #ff7777; }
+.stat.yellow strong { color: #ffd36a; }
+.stat.green strong { color: var(--green); }
+.stat.gray strong { color: #aabbb2; }
+.info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.info { min-width: 0; }
+.info .value {
+  margin-top: 9px; font-size: 13px; overflow-wrap: anywhere; line-height: 1.6;
 }
-.item{
- display:flex;justify-content:space-between;
- gap:15px;padding:11px 0;
- border-bottom:1px solid #202c3a;
- font-size:12px;
+.info.wide { grid-column: 1 / -1; }
+.footer {
+  text-align: center; color: #61736b; font-size: 11px; margin-top: 45px;
 }
-.item:last-child{border:0}
-.key{color:var(--muted);min-width:105px}
-.val{text-align:right;overflow-wrap:anywhere}
-.note{
- color:var(--muted);font-size:11px;
- line-height:1.7;margin-top:20px;
-}
-footer{
- text-align:center;padding:35px 10px;
- color:#536174;font-size:10px;letter-spacing:1px;
-}
-@media(max-width:650px){
- header{padding:0 18px}
- .hero h1{font-size:27px}
- main{margin:35px auto}
- .inputrow{flex-direction:column}
- button{height:49px}
- .stats{grid-template-columns:repeat(2,1fr)}
- .infogrid{grid-template-columns:1fr}
- .item{font-size:11px}
+@media(max-width: 600px) {
+  .wrap { padding-top: 23px; }
+  .top { margin-bottom: 48px; }
+  .scan-box { flex-direction: column; }
+  .scan-box input { padding: 14px 11px; }
+  .scan-box button { min-height: 47px; }
+  .stats { grid-template-columns: repeat(2, 1fr); }
+  .verdict { align-items: flex-start; flex-direction: column; }
+  .info-grid { grid-template-columns: 1fr; }
+  .info.wide { grid-column: auto; }
 }
 </style>
 </head>
 <body>
-<header>
- <div class="brand">NEXUS <span>SCAN</span></div>
- <div class="live"><i class="dot"></i>SECURITY SYSTEM ONLINE</div>
-</header>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><div class="logo">↗</div> LINKCHECK</div>
+    <div class="status"><i></i> SCANNER ONLINE</div>
+  </header>
 
-<main>
- <section class="hero">
-  <h1>Website Security Scanner</h1>
-  <p>URL Threat Detection · Domain Intelligence · Server Analysis</p>
- </section>
+  <main>
+    <section class="hero">
+      <div class="tag">URL SECURITY ANALYSIS</div>
+      <h1>Check before <span>you click.</span></h1>
+      <div class="subtitle">Analyze a link for malicious activity and security threats.</div>
 
- <section class="scanner">
-  <div class="inputrow">
-   <input id="url" type="url"
-   placeholder="Enter website URL (https://example.com)">
-   <button id="scan" onclick="startScan()">START SCAN</button>
-  </div>
-  <div id="status">SYSTEM READY — AWAITING TARGET</div>
- </section>
+      <form class="scan-box" id="scanForm">
+        <input id="urlInput" type="text" placeholder="https://example.com" autocomplete="url" required>
+        <button id="scanBtn" type="submit">START SCAN ↗</button>
+      </form>
+      <div class="note">Powered by VirusTotal threat intelligence</div>
+    </section>
 
- <section id="results">
-  <div class="reporthead">
-   <h2>Security Report</h2>
-   <div id="verdict" class="verdict">ANALYSIS COMPLETE</div>
-  </div>
+    <div id="message"></div>
 
-  <div class="stats">
-   <div class="stat"><strong id="mal" class="red">-</strong><span>Malicious</span></div>
-   <div class="stat"><strong id="sus" class="yellow">-</strong><span>Suspicious</span></div>
-   <div class="stat"><strong id="har" class="green">-</strong><span>Harmless</span></div>
-   <div class="stat"><strong id="und" class="gray">-</strong><span>Undetected</span></div>
-  </div>
+    <section id="results">
+      <div class="verdict">
+        <div>
+          <small>SCAN VERDICT</small>
+          <h2 id="verdictText">Analyzing</h2>
+        </div>
+        <div id="verdictPill" class="pill neutral">RESULT</div>
+      </div>
 
-  <div class="infogrid">
-   <div class="card">
-    <h3>01 / URL INFORMATION</h3>
-    <div id="urlinfo"></div>
-   </div>
-   <div class="card">
-    <h3>02 / DOMAIN INTELLIGENCE</h3>
-    <div id="domaininfo"></div>
-   </div>
-   <div class="card">
-    <h3>03 / SERVER & IP INFORMATION</h3>
-    <div id="ipinfo"></div>
-   </div>
-   <div class="card">
-    <h3>04 / SECURITY ENGINES</h3>
-    <div id="engines"></div>
-   </div>
-  </div>
-  <p class="note">
-   Data is provided by VirusTotal and public DNS/network records.
-   A clean report does not guarantee absolute safety.
-  </p>
- </section>
-</main>
+      <div class="stats">
+        <div class="stat red"><strong id="malicious">0</strong><span>Malicious</span></div>
+        <div class="stat yellow"><strong id="suspicious">0</strong><span>Suspicious</span></div>
+        <div class="stat green"><strong id="harmless">0</strong><span>Harmless</span></div>
+        <div class="stat gray"><strong id="undetected">0</strong><span>Undetected</span></div>
+      </div>
 
-<footer>NEXUS SCAN · CYBER INTELLIGENCE PLATFORM</footer>
+      <div class="info-grid">
+        <div class="info wide">
+          <div class="label">Scanned URL</div>
+          <div class="value" id="resultUrl">—</div>
+        </div>
+        <div class="info">
+          <div class="label">Domain</div>
+          <div class="value" id="domain">—</div>
+        </div>
+        <div class="info">
+          <div class="label">IP Address</div>
+          <div class="value" id="ip">—</div>
+        </div>
+        <div class="info">
+          <div class="label">Registrar</div>
+          <div class="value" id="registrar">—</div>
+        </div>
+        <div class="info">
+          <div class="label">Domain Reputation</div>
+          <div class="value" id="reputation">—</div>
+        </div>
+      </div>
+      <div class="note">A clean result does not guarantee that a link is completely safe.</div>
+    </section>
+  </main>
+  <footer class="footer">LINKCHECK · REAL-TIME URL THREAT ANALYSIS</footer>
+</div>
 
 <script>
-const $=id=>document.getElementById(id);
+const form = document.getElementById("scanForm");
+const input = document.getElementById("urlInput");
+const button = document.getElementById("scanBtn");
+const message = document.getElementById("message");
+const results = document.getElementById("results");
 
-function esc(v){
- return String(v??"Not available").replace(/[&<>"']/g,
- c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function showMessage(text, loading=false) {
+  message.innerHTML = loading ? '<span class="loader"></span>' + text : text;
 }
-function rows(obj){
- return Object.entries(obj||{}).map(([k,v])=>
- `<div class="item"><span class="key">${esc(k)}</span><span class="val">${esc(Array.isArray(v)?v.join(", "):v)}</span></div>`
- ).join("");
+
+function setText(id, value) {
+  document.getElementById(id).textContent =
+    value === null || value === undefined || value === "" ? "Unavailable" : value;
 }
-async function startScan(){
- const url=$("url").value.trim();
- if(!url){$("status").textContent="PLEASE ENTER A URL";return}
- $("scan").disabled=true;
- $("results").style.display="none";
- document.body.className="";
- $("status").textContent="SUBMITTING TARGET...";
- try{
-  const r=await fetch("/api/scan",{
-   method:"POST",
-   headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({url})
-  });
-  const d=await r.json();
-  if(!r.ok)throw new Error(d.error||"Scan failed");
-  $("results").style.display="block";
-  $("status").textContent="ANALYZING SECURITY DATA...";
-  await poll(d.analysis_id,url);
- }catch(e){
-  $("status").textContent="ERROR: "+e.message;
- }
- $("scan").disabled=false;
-}
-async function poll(id,url){
- for(let i=0;i<24;i++){
-  await new Promise(r=>setTimeout(r,3000));
-  const r=await fetch("/api/result/"+encodeURIComponent(id)+"?url="+encodeURIComponent(url));
-  const d=await r.json();
-  if(!r.ok)throw new Error(d.error||"Report error");
-  if(d.status==="completed"){
-   show(d);
-   $("status").textContent="SCAN COMPLETED";
-   return;
+
+function showResult(data) {
+  results.style.display = "block";
+  setText("malicious", data.stats.malicious ?? 0);
+  setText("suspicious", data.stats.suspicious ?? 0);
+  setText("harmless", data.stats.harmless ?? 0);
+  setText("undetected", data.stats.undetected ?? 0);
+  setText("resultUrl", data.url);
+  setText("domain", data.domain);
+  setText("ip", data.ip);
+  setText("registrar", data.registrar);
+  setText("reputation", data.reputation);
+
+  const pill = document.getElementById("verdictPill");
+  const title = document.getElementById("verdictText");
+  pill.className = "pill";
+
+  if (data.stats.malicious > 0) {
+    title.textContent = "Malicious activity detected";
+    pill.textContent = "HIGH RISK";
+    pill.classList.add("danger");
+  } else if (data.stats.suspicious > 0) {
+    title.textContent = "Suspicious activity detected";
+    pill.textContent = "CAUTION";
+    pill.classList.add("suspicious");
+  } else if (data.stats.harmless > 0) {
+    title.textContent = "No threats detected";
+    pill.textContent = "LOW RISK";
+    pill.classList.add("safe");
+  } else {
+    title.textContent = "No clear verdict";
+    pill.textContent = "INCONCLUSIVE";
+    pill.classList.add("neutral");
   }
-  $("status").textContent="SCANNING... "+(i+1)+"/24";
- }
- $("status").textContent="SCAN STILL PROCESSING. TRY AGAIN LATER.";
 }
-function show(d){
- const s=d.stats||{};
- $("mal").textContent=s.malicious??0;
- $("sus").textContent=s.suspicious??0;
- $("har").textContent=s.harmless??0;
- $("und").textContent=s.undetected??0;
 
- let cls="",label="";
- if((s.malicious||0)>0){
-  cls="danger";label="THREATS DETECTED";
- }else if((s.suspicious||0)>0 || (s.harmless||0)===0){
-  cls="warning";label="CAUTION / INCONCLUSIVE";
- }else{
-  label="NO THREATS DETECTED";
- }
- document.body.className=cls;
- $("verdict").textContent=label;
- $("urlinfo").innerHTML=rows(d.url_info);
- $("domaininfo").innerHTML=rows(d.domain_info);
- $("ipinfo").innerHTML=rows(d.ip_info);
- const engines=d.engines||{};
- $("engines").innerHTML=Object.keys(engines).length?
- rows(Object.fromEntries(Object.entries(engines).map(([k,v])=>[
-  k,(v.category||"unknown")+" — "+(v.result||"No result")
- ]))):"<p class='note'>No engine details available.</p>";
-}
+form.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const url = input.value.trim();
+  if (!url) return;
+
+  button.disabled = true;
+  results.style.display = "none";
+  showMessage("Submitting URL for security analysis...", true);
+
+  try {
+    const start = await fetch("/api/scan", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({url})
+    });
+    const startData = await start.json();
+    if (!start.ok) throw new Error(startData.error || "Could not start scan.");
+
+    const analysisId = startData.analysis_id;
+    showMessage("Analyzing link with security engines...", true);
+
+    let completed = false;
+    for (let i = 0; i < 60; i++) {
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      const response = await fetch("/api/result/" + encodeURIComponent(analysisId));
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Scan failed.");
+
+      if (data.status === "completed") {
+        showResult(data);
+        showMessage("Analysis completed.");
+        completed = true;
+        break;
+      }
+      if (data.status === "failed") throw new Error(data.error || "Analysis failed.");
+    }
+    if (!completed) throw new Error("The scan is taking too long. Please try again later.");
+  } catch (error) {
+    showMessage(error.message);
+  } finally {
+    button.disabled = false;
+  }
+});
 </script>
 </body>
 </html>
 """
 
 
-def api_headers():
-    return {"x-apikey": API_KEY, "accept": "application/json"}
+def vt_request(method, endpoint, **kwargs):
+    if not VT_API_KEY:
+        raise RuntimeError("Scanner is not configured. Add VT_API_KEY in Render Environment.")
+
+    headers = kwargs.pop("headers", {})
+    headers["x-apikey"] = VT_API_KEY
+    response = requests.request(
+        method,
+        VT_BASE + endpoint,
+        headers=headers,
+        timeout=VT_TIMEOUT,
+        **kwargs
+    )
+
+    if response.status_code == 429:
+        raise RuntimeError("VirusTotal rate limit reached. Please wait and try again.")
+    if response.status_code == 401:
+        raise RuntimeError("VirusTotal rejected the API key. Check the Render environment setting.")
+    if not response.ok:
+        try:
+            detail = response.json().get("error", {}).get("message", "")
+        except Exception:
+            detail = ""
+        raise RuntimeError(detail or f"VirusTotal error ({response.status_code}).")
+
+    return response.json()
 
 
-def api_get(path):
-    r = requests.get(VT + path, headers=api_headers(), timeout=TIMEOUT)
-    if r.status_code == 401:
-        raise Exception("Invalid VirusTotal API key.")
-    if r.status_code == 429:
-        raise Exception("VirusTotal request limit reached.")
-    r.raise_for_status()
-    return r.json().get("data", {})
+def validate_url(raw_url):
+    if not isinstance(raw_url, str) or len(raw_url) > 2048:
+        raise ValueError("Enter a valid URL.")
 
+    raw_url = raw_url.strip()
+    if not re.match(r"^https?://", raw_url, re.IGNORECASE):
+        raw_url = "https://" + raw_url
 
-def normalize_url(value):
-    value = (value or "").strip()
-    if not value or len(value) > 2048:
-        raise ValueError("Invalid URL length.")
-    if not re.match(r"^https?://", value, re.I):
-        value = "https://" + value
-    p = urlsplit(value)
-    if p.scheme not in ("http", "https") or not p.hostname:
+    parsed = urlparse(raw_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("Enter a valid HTTP or HTTPS URL.")
-    if p.username or p.password:
-        raise ValueError("URLs containing credentials are not supported.")
-    if p.port and p.port not in (80, 443):
-        raise ValueError("Custom ports are not supported.")
-    return value, p.hostname.lower()
 
+    if parsed.username or parsed.password:
+        raise ValueError("URLs containing usernames or passwords are not supported.")
 
-def public_ips(host):
-    found = set()
+    host = parsed.hostname.rstrip(".").lower()
+    if host == "localhost" or host.endswith(".localhost") or host.endswith(".local"):
+        raise ValueError("Local network addresses cannot be scanned.")
+
     try:
-        for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM):
-            ip = item[4][0].split("%")[0]
-            if ipaddress.ip_address(ip).is_global:
-                found.add(ip)
+        ip = ipaddress.ip_address(host)
+        if not ip.is_global:
+            raise ValueError("Private or local IP addresses cannot be scanned.")
+    except ValueError as exc:
+        if str(exc) == "Private or local IP addresses cannot be scanned.":
+            raise
+        # A non-IP hostname is acceptable.
+
+    return raw_url, host
+
+
+def get_domain_data(domain):
+    try:
+        data = vt_request("GET", "/domains/" + domain)["data"]["attributes"]
+        dns_records = data.get("last_dns_records", [])
+        ips = []
+        for record in dns_records:
+            if record.get("type") == "A" and record.get("value"):
+                try:
+                    address = ipaddress.ip_address(record["value"])
+                    if address.is_global:
+                        ips.append(str(address))
+                except ValueError:
+                    pass
+
+        return {
+            "ip": ips[0] if ips else None,
+            "registrar": data.get("registrar"),
+            "reputation": data.get("reputation"),
+        }
     except Exception:
-        pass
-    return sorted(found)
-
-
-def attrs(obj):
-    return obj.get("attributes", {}) if obj else {}
+        return {"ip": None, "registrar": None, "reputation": None}
 
 
 @app.get("/")
 def home():
-    return render_template_string(PAGE)
+    return render_template_string(HTML)
 
 
 @app.post("/api/scan")
-def scan():
-    if not API_KEY:
-        return jsonify(error="VT_API_KEY is missing in Render Environment."), 503
+def start_scan():
     try:
         body = request.get_json(silent=True) or {}
-        url, host = normalize_url(body.get("url"))
-        r = requests.post(
-            VT + "/urls",
-            headers=api_headers(),
-            data={"url": url},
-            timeout=TIMEOUT
-        )
-        if r.status_code == 401:
-            return jsonify(error="Invalid VirusTotal API key."), 401
-        if r.status_code == 429:
-            return jsonify(error="VirusTotal request limit reached."), 429
-        r.raise_for_status()
-        return jsonify(analysis_id=r.json()["data"]["id"])
-    except ValueError as e:
-        return jsonify(error=str(e)), 400
+        url, domain = validate_url(body.get("url", ""))
+
+        result = vt_request("POST", "/urls", data={"url": url})
+        analysis_id = result["data"]["id"]
+
+        return jsonify({
+            "analysis_id": analysis_id,
+            "domain": domain
+        })
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
     except requests.RequestException:
-        return jsonify(error="VirusTotal connection failed."), 502
-    except Exception as e:
-        return jsonify(error=str(e)), 500
+        return jsonify({"error": "Could not connect to the scanning service. Try again."}), 502
+    except Exception:
+        app.logger.exception("Scan submission failed")
+        return jsonify({"error": "Unexpected error while starting the scan."}), 500
 
 
-@app.get("/api/result/<analysis_id>")
-def result(analysis_id):
-    if not API_KEY:
-        return jsonify(error="VT_API_KEY is missing."), 503
+@app.get("/api/result/<path:analysis_id>")
+def scan_result(analysis_id):
     try:
-        url, host = normalize_url(request.args.get("url", ""))
-        analysis = attrs(api_get("/analyses/" + analysis_id))
-        if analysis.get("status") != "completed":
-            return jsonify(status="running")
+        analysis = vt_request("GET", "/analyses/" + analysis_id)["data"]
+        attributes = analysis.get("attributes", {})
 
-        url_id = base64.urlsafe_b64encode(url.encode()).decode().strip("=")
-        url_data = attrs(api_get("/urls/" + url_id))
+        if attributes.get("status") != "completed":
+            return jsonify({"status": "processing"})
 
-        stats = analysis.get("stats", {})
-        url_info = {
-            "URL": url,
-            "Domain": host,
-            "Last Analysis": url_data.get("last_analysis_date", "Not available"),
-            "HTTP Response": url_data.get("last_http_response_code", "Not available"),
-            "Page Title": url_data.get("title", "Not available"),
-            "Times Submitted": url_data.get("times_submitted", "Not available"),
-            "Reputation": url_data.get("reputation", "Not available")
+        stats = attributes.get("stats") or {}
+        stats = {
+            "malicious": int(stats.get("malicious", 0)),
+            "suspicious": int(stats.get("suspicious", 0)),
+            "harmless": int(stats.get("harmless", 0)),
+            "undetected": int(stats.get("undetected", 0)),
         }
 
-        domain_info = {"Domain": host}
-        try:
-            da = attrs(api_get("/domains/" + host))
-            domain_info.update({
-                "Registrar": da.get("registrar", "Not available"),
-                "Creation Date": da.get("creation_date", "Not available"),
-                "Last Update": da.get("last_update_date", "Not available"),
-                "Country": da.get("country", "Not available"),
-                "Reputation": da.get("reputation", "Not available"),
-                "DNS Records": [
-                    x.get("value", "") for x in da.get("last_dns_records", [])[:10]
-                ]
-            })
-        except Exception:
-            domain_info["Domain Report"] = "Not available"
+        url_id = analysis.get("meta", {}).get("url_info", {}).get("id")
+        if not url_id:
+            return jsonify({"error": "The scan completed, but URL details were unavailable."}), 502
 
-        ips = public_ips(host)
-        ip_info = {
-            "Public IP Addresses": ips or "No public IP found",
-            "Note": "CDN or proxy services may hide the origin server."
-        }
-        if ips:
-            try:
-                ia = attrs(api_get("/ip_addresses/" + ips[0]))
-                ip_info.update({
-                    "Selected IP": ips[0],
-                    "Network Owner": ia.get("as_owner", "Not available"),
-                    "ASN": ia.get("asn", "Not available"),
-                    "Country": ia.get("country", "Not available"),
-                    "Network": ia.get("network", "Not available"),
-                    "Reputation": ia.get("reputation", "Not available"),
-                    "WHOIS": (ia.get("whois", "") or "")[:1000]
-                })
-            except Exception:
-                ip_info["IP Report"] = "Not available"
+        url_data = vt_request("GET", "/urls/" + url_id)["data"]
+        url_attributes = url_data.get("attributes", {})
+        domain = url_attributes.get("last_final_url")
+        original_url = url_attributes.get("url")
 
-        return jsonify(
-            status="completed",
-            stats={
-                "malicious": stats.get("malicious", 0),
-                "suspicious": stats.get("suspicious", 0),
-                "harmless": stats.get("harmless", 0),
-                "undetected": stats.get("undetected", 0)
-            },
-            url_info=url_info,
-            domain_info=domain_info,
-            ip_info=ip_info,
-            engines=url_data.get("last_analysis_results", {})
-        )
-    except ValueError as e:
-        return jsonify(error=str(e)), 400
-    except Exception as e:
-        return jsonify(error=str(e)), 500
+        if domain:
+            parsed = urlparse(domain)
+            domain = parsed.hostname
+        else:
+            domain = urlparse(original_url or "").hostname
+
+        domain_info = get_domain_data(domain) if domain else {}
+
+        return jsonify({
+            "status": "completed",
+            "stats": stats,
+            "url": original_url,
+            "domain": domain,
+            "ip": domain_info.get("ip"),
+            "registrar": domain_info.get("registrar"),
+            "reputation": domain_info.get("reputation"),
+        })
+
+    except RuntimeError as exc:
+        return jsonify({"error": str(exc)}), 503
+    except requests.RequestException:
+        return jsonify({"error": "Could not retrieve the scan result. Try again."}), 502
+    except Exception:
+        app.logger.exception("Could not retrieve scan result")
+        return jsonify({"error": "Could not retrieve the scan result."}), 500
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)))
+    app.run(host="0.0.0.0", port=int(os.getenv("PORT", "5000")))
